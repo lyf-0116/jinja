@@ -13,6 +13,14 @@ Unreleased
 -   Use modern packaging metadata with ``pyproject.toml`` instead of ``setup.cfg``.
     :pr:`1793`
 -   Use ``flit_core`` instead of ``setuptools`` as build backend.
+-   The bytecode cache key includes the environment options that affect
+    generated code (such as ``sandboxed``, ``enable_async``, ``autoescape``,
+    and the code generator class), and the loader type if the loader does
+    not provide a filename. Environments with different options can share
+    one cache directory without loading each other's incompatible bytecode,
+    which could bypass the sandbox or raise errors. ``bc_version`` is
+    unchanged since the bucket format did not change; old entries are
+    unreachable under the new keys and are removed by ``clear()`` as usual.
 
 
 Version 3.1.6

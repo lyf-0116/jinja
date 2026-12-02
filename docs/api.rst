@@ -472,6 +472,12 @@ the application.
 
 To use a bytecode cache, instantiate it and pass it to the :class:`Environment`.
 
+The cache key is based on the template name, the filename if the loader
+provides one (otherwise the loader's type), and the environment options that
+affect the generated code. Environments with different options, such as
+sandboxed and non-sandboxed environments, can safely share one cache
+directory; each environment gets its own entries.
+
 .. autoclass:: jinja2.BytecodeCache
     :members: load_bytecode, dump_bytecode, clear
 

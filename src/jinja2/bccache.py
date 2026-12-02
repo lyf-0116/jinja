@@ -23,6 +23,7 @@ if t.TYPE_CHECKING:
     import typing_extensions as te
 
     from .environment import Environment
+    from .loaders import BaseLoader
 
     class _MemcachedClient(te.Protocol):
         def get(self, key: str) -> bytes: ...
@@ -39,6 +40,52 @@ bc_magic = (
     + pickle.dumps(bc_version, 2)
     + pickle.dumps((sys.version_info[0] << 24) | sys.version_info[1], 2)
 )
+
+
+def _qualified_name(obj: t.Any) -> str:
+    """Return a process-independent name for a class or function."""
+    module = getattr(obj, "__module__", None)
+    qualname = getattr(obj, "__qualname__", None)
+
+    if module is not None and qualname is not None:
+        return f"{module}.{qualname}"
+
+    return type(obj).__qualname__
+
+
+def _get_environment_key(environment: "Environment", name: str) -> str:
+    """Return a string identifying the environment options that affect the
+    generated template code. Environments that compile different code for
+    the same source must not share cache entries, so these options are part
+    of the cache key. The result must be deterministic across processes,
+    since the default cache directory is shared between workers.
+    """
+    autoescape = environment.autoescape
+
+    if callable(autoescape):
+        autoescape = autoescape(name)
+
+    finalize = environment.finalize
+
+    if finalize is not None:
+        finalize = _qualified_name(finalize)
+
+    intercepted_binops = sorted(getattr(environment, "intercepted_binops", ()))
+    intercepted_unops = sorted(getattr(environment, "intercepted_unops", ()))
+
+    return "|".join(
+        [
+            f"sandboxed={environment.sandboxed}",
+            f"async={environment.is_async}",
+            f"autoescape={autoescape}",
+            f"generator={_qualified_name(environment.code_generator_class)}",
+            f"finalize={finalize}",
+            f"extensions={','.join(sorted(environment.extensions))}",
+            f"intercepted-binops={','.join(intercepted_binops)}",
+            f"intercepted-unops={','.join(intercepted_unops)}",
+            f"policies={sorted(environment.policies.items())}",
+        ]
+    )
 
 
 class Bucket:
@@ -147,12 +194,35 @@ class BytecodeCache:
         by a particular environment.
         """
 
-    def get_cache_key(self, name: str, filename: str | None = None) -> str:
-        """Returns the unique hash key for this template name."""
+    def get_cache_key(
+        self,
+        name: str,
+        filename: str | None = None,
+        *,
+        environment: "Environment | None" = None,
+        loader: "BaseLoader | None" = None,
+    ) -> str:
+        """Returns the unique hash key for this template name.
+
+        If the loader does not provide a ``filename``, the loader's type is
+        mixed in instead, so that same-named templates from different
+        loaders don't share an entry. If an ``environment`` is given, the
+        options that affect the generated code (such as ``sandboxed``) are
+        mixed in as well, so that environments sharing one cache don't load
+        each other's incompatible bytecode.
+
+        .. versionchanged:: 3.2
+            Added the ``environment`` and ``loader`` parameters.
+        """
         hash = sha1(name.encode("utf-8"))
 
         if filename is not None:
             hash.update(f"|{filename}".encode())
+        elif loader is not None:
+            hash.update(f"|loader:{_qualified_name(type(loader))}".encode())
+
+        if environment is not None:
+            hash.update(f"|{_get_environment_key(environment, name)}".encode())
 
         return hash.hexdigest()
 
@@ -166,11 +236,16 @@ class BytecodeCache:
         name: str,
         filename: str | None,
         source: str,
+        loader: "BaseLoader | None" = None,
     ) -> Bucket:
         """Return a cache bucket for the given template.  All arguments are
-        mandatory but filename may be `None`.
+        mandatory but filename may be `None`.  The loader is used to
+        distinguish templates from loaders that don't provide a filename.
+
+        .. versionchanged:: 3.2
+            Added the ``loader`` parameter.
         """
-        key = self.get_cache_key(name, filename)
+        key = self.get_cache_key(name, filename, environment=environment, loader=loader)
         checksum = self.get_source_checksum(source)
         bucket = Bucket(environment, key, checksum)
         self.load_bytecode(bucket)
